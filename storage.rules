@@ -1,0 +1,30 @@
+rules_version = '2';
+
+// Storage Security Rules for report photos.
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Photos live in reports/{uid}/{fileName}
+    match /reports/{userId}/{fileName} {
+
+      // Owner or an admin (checked in Firestore) can read.
+      allow read: if request.auth != null
+        && (request.auth.uid == userId
+            || firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid)));
+
+      // Only the owner can upload, only images, max 5 MB.
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+
+      // Photos are evidence: no replacing or deleting.
+      allow update, delete: if false;
+    }
+
+    // Everything else is closed.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

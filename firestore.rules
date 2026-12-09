@@ -1,0 +1,74 @@
+rules_version = '2';
+
+// Firestore Security Rules: the REAL security of the app.
+// The app's code can be decompiled or bypassed; these rules run on Google's
+// servers and are checked on EVERY read and write.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    // Staff accounts: a document admins/{uid} created by hand in the console.
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function validNewReport(data) {
+      return data.keys().hasOnly([
+               'userId', 'userEmail', 'category', 'description', 'photoUrl',
+               'latitude', 'longitude', 'status', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid               // cannot fake the owner
+        && data.userEmail == request.auth.token.email
+        && data.category in ['roads', 'lighting', 'waste', 'water', 'other']
+        && data.description is string
+        && data.description.size() >= 10
+        && data.description.size() <= 500
+        && (data.photoUrl == null || data.photoUrl is string)
+        && (data.latitude == null || data.latitude is number)
+        && (data.longitude == null || data.longitude is number)
+        && data.status == 'new'                          // citizens cannot self-approve
+        && data.createdAt == request.time                // must be server time
+        && data.updatedAt == request.time;
+    }
+
+    // ---- User profiles (stores FCM tokens) ----
+    match /users/{uid} {
+      allow read, create, update: if isOwner(uid);
+      allow delete: if false;
+    }
+
+    // ---- Admin list: readable by the admin themself, never writable from the app ----
+    match /admins/{uid} {
+      allow read: if isOwner(uid);
+      allow write: if false;
+    }
+
+    // ---- Reports ----
+    match /reports/{reportId} {
+      // A citizen sees only their own reports; admins see all.
+      allow read: if signedIn()
+        && (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if signedIn() && validNewReport(request.resource.data);
+
+      // Only admins can update, and only the status + updatedAt fields.
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'updatedAt'])
+        && request.resource.data.status in ['new', 'in_progress', 'done']
+        && request.resource.data.updatedAt == request.time;
+
+      // Keep an audit trail: nobody deletes from the app.
+      allow delete: if false;
+    }
+
+    // Everything else is closed by default.
+  }
+}
